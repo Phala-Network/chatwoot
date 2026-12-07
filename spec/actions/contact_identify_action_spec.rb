@@ -152,6 +152,56 @@ describe ContactIdentifyAction do
       end
     end
 
+    context 'when allow_unidentified_merge is false' do
+      it 'does not merge into an existing unidentified email contact' do
+        victim = create(:contact, account: account, email: 'victim@test.com', name: 'Victim', custom_attributes: { plan: 'pro' })
+        action = described_class.new(
+          contact: contact,
+          params: { email: 'victim@test.com', custom_attributes: { plan: 'free' } },
+          allow_unidentified_merge: false
+        )
+
+        result = action.perform
+
+        expect(result.id).to eq(contact.id)
+        expect(result.email).to be_nil
+        expect(victim.reload.name).to eq('Victim')
+        expect(victim.custom_attributes).to eq('plan' => 'pro')
+        expect(action.unverified_matches).to eq([{ key: :email, value: 'victim@test.com', contact: victim }])
+      end
+
+      it 'does not merge into an existing unidentified phone contact' do
+        victim = create(:contact, account: account, phone_number: '+919999888877', name: 'Victim')
+        action = described_class.new(
+          contact: contact,
+          params: { phone_number: '+919999888877', name: 'Attacker' },
+          allow_unidentified_merge: false
+        )
+
+        result = action.perform
+
+        expect(result.id).to eq(contact.id)
+        expect(result.phone_number).to be_nil
+        expect(victim.reload.name).to eq('Victim')
+        expect(action.unverified_matches).to eq([{ key: :phone_number, value: '+919999888877', contact: victim }])
+      end
+
+      it 'still updates the contact itself when the email matches the same contact' do
+        contact.update!(email: 'self@test.com', name: 'Old')
+        action = described_class.new(
+          contact: contact,
+          params: { email: 'self@test.com', name: 'New' },
+          allow_unidentified_merge: false
+        )
+
+        result = action.perform
+
+        expect(result.id).to eq(contact.id)
+        expect(result.name).to eq('New')
+        expect(action.unverified_matches).to be_empty
+      end
+    end
+
     context 'when contacts with blank identifiers exist and identify action is called with blank identifier' do
       it 'updates the attributes of contact passed in to identify action' do
         create(:contact, account: account, identifier: '')

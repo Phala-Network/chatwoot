@@ -2,6 +2,7 @@ class Api::V1::Widget::ContactsController < Api::V1::Widget::BaseController
   include WidgetHelper
 
   before_action :validate_hmac, only: [:set_user]
+  before_action :validate_identifier_for_set_user, only: [:set_user]
   before_action :validate_hmac_for_identified_update, only: [:update]
 
   def show; end
@@ -35,12 +36,25 @@ class Api::V1::Widget::ContactsController < Api::V1::Widget::BaseController
   private
 
   def identify_contact(contact)
-    contact_identify_action = ContactIdentifyAction.new(
+    action_params = {
       contact: contact,
-      params: permitted_params.to_h.deep_symbolize_keys,
+      params: identify_params,
       discard_invalid_attrs: true
-    )
+    }
+    action_params[:allow_unidentified_merge] = false if unverified_restricted_widget?
+
+    contact_identify_action = ContactIdentifyAction.new(**action_params)
     @contact = contact_identify_action.perform
+  end
+
+  def identify_params
+    identify = permitted_params.to_h.deep_symbolize_keys
+    identify.delete(:avatar_url) unless @contact_inbox.hmac_verified?
+    identify
+  end
+
+  def unverified_restricted_widget?
+    (@web_widget.hmac_mandatory? || @web_widget.identified_contacts_only?) && !@contact_inbox.hmac_verified?
   end
 
   def a_different_contact?
@@ -57,6 +71,12 @@ class Api::V1::Widget::ContactsController < Api::V1::Widget::BaseController
     validate_hmac
   end
 
+  def validate_identifier_for_set_user
+    return if params[:identifier].present?
+
+    render json: { error: 'Identifier is required' }, status: :unprocessable_entity
+  end
+
   def validate_hmac
     return unless should_verify_hmac?
 
@@ -64,15 +84,14 @@ class Api::V1::Widget::ContactsController < Api::V1::Widget::BaseController
   end
 
   def should_verify_hmac?
-    return false if params[:identifier_hash].blank? && !@web_widget.hmac_mandatory
+    return true if @web_widget.hmac_mandatory? || @web_widget.identified_contacts_only?
 
-    # Taking an extra caution that the hmac is triggered whenever identifier is present
-    return false if params[:custom_attributes].present? && params[:identifier].blank?
-
-    true
+    params[:identifier_hash].present?
   end
 
   def valid_hmac?
+    return false if params[:identifier].blank?
+
     expected_hash = OpenSSL::HMAC.hexdigest(
       'sha256',
       @web_widget.hmac_token,

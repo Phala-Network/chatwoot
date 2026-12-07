@@ -7,7 +7,7 @@
 
 class ContactIdentifyAction
   include UrlHelper
-  pattr_initialize [:contact!, :params!, { retain_original_contact_name: false, discard_invalid_attrs: false }]
+  pattr_initialize [:contact!, :params!, { retain_original_contact_name: false, discard_invalid_attrs: false, allow_unidentified_merge: true }]
 
   # Details the request sent that matched another identified contact, so they were not saved
   attr_reader :unverified_matches
@@ -80,19 +80,26 @@ class ContactIdentifyAction
     # supplies the matching one. This also covers the blank-identifier case: an
     # unverified/anonymous request must not take over an identified contact just by
     # matching its email or phone_number. Merges into non-identified contacts
-    # (anonymous dedup) are still allowed.
-    if existing_contact.identifier.present? && existing_contact.identifier != params[:identifier]
+    # (anonymous dedup) are still allowed unless explicitly disallowed.
+    if unmergeable_contact?(existing_contact)
       # we will remove attribute from update list
       @attributes_to_update.delete(key)
       unless existing_contact == @contact
         @unverified_matches << { key: key, value: params[key], contact: existing_contact }
-        Rails.logger.info "[CONTACT_IDENTIFY] Held off merge on #{key}: contact #{@contact.id} matched identified contact #{existing_contact.id} " \
+        kind = existing_contact.identifier.present? ? 'identified ' : ''
+        Rails.logger.info "[CONTACT_IDENTIFY] Held off merge on #{key}: contact #{@contact.id} matched #{kind}contact #{existing_contact.id} " \
                           "in account #{account.id}"
       end
       return false
     end
 
     true
+  end
+
+  def unmergeable_contact?(existing_contact)
+    return true if existing_contact.identifier.present? && existing_contact.identifier != params[:identifier]
+
+    !allow_unidentified_merge && existing_contact != @contact
   end
 
   # case: contact 1: email: 1@test.com, phone: 123456789
