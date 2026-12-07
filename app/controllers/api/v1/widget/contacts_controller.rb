@@ -47,6 +47,7 @@ class Api::V1::Widget::ContactsController < Api::V1::Widget::BaseController
 
   def identify_params
     identify = permitted_params.to_h.deep_symbolize_keys
+    identify.delete(:identifier) unless verified_identifier
     identify.delete(:avatar_url) unless @contact_inbox.hmac_verified? || verified_identifier
     identify
   end
