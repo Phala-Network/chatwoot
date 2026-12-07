@@ -397,49 +397,23 @@ RSpec.describe '/api/v1/widget/messages', type: :request do
       end
     end
 
-    context 'when put request is made with existing email' do
-      it 'updates message in conversation and deletes the current contact' do
-        message = create(:message, account: account, content_type: 'input_email', inbox: web_widget.inbox, conversation: conversation)
-        email = Faker::Internet.email
-        existing_contact = create(:contact, account: account, email: email, name: 'John Doe')
-        contact_params = { email: email }
-        put api_v1_widget_message_url(message.id),
-            params: { website_token: web_widget.website_token, contact: contact_params },
-            headers: { 'X-Auth-Token' => token },
-            as: :json
-
-        expect(response).to have_http_status(:success)
-        message.reload
-        expect(existing_contact.reload.name).to eq('John Doe')
-        expect { contact.reload }.to raise_error(ActiveRecord::RecordNotFound)
-      end
-
-      it 'returns the presence flags of the contact it merged into' do
-        message = create(:message, account: account, content_type: 'input_email', inbox: web_widget.inbox, conversation: conversation)
-        create(:contact, account: account, email: 'bob@acme.com', name: 'Bob')
-
-        put api_v1_widget_message_url(message.id),
-            params: { website_token: web_widget.website_token, contact: { email: 'bob@acme.com' } },
-            headers: { 'X-Auth-Token' => token },
-            as: :json
-
-        expect(response).to have_http_status(:success)
-        expect(response.parsed_body['contact']['has_email']).to be true
-      end
-
-      it 'ignores the casing of email, updates message in conversation and deletes the current contact' do
+    context 'when the submitted email belongs to another contact' do
+      it 'records the submission and keeps the visitor and the other contact separate' do
         message = create(:message, content_type: 'input_email', account: account, inbox: web_widget.inbox, conversation: conversation)
-        email = Faker::Internet.email
-        create(:contact, account: account, email: email)
-        contact_params = { email: email.upcase }
+        existing_contact = create(:contact, account: account, email: 'other@example.com', name: 'Other contact')
+
         put api_v1_widget_message_url(message.id),
-            params: { website_token: web_widget.website_token, contact: contact_params },
+            params: { website_token: web_widget.website_token, contact: { email: 'Other@Example.com' } },
             headers: { 'X-Auth-Token' => token },
             as: :json
 
         expect(response).to have_http_status(:success)
-        message.reload
-        expect { contact.reload }.to raise_error(ActiveRecord::RecordNotFound)
+        expect(response.parsed_body['contact']['has_email']).to be(false)
+        expect(message.reload.submitted_email).to eq('other@example.com')
+        expect(conversation.reload.contact_id).to eq(contact.id)
+        expect(contact_inbox.reload.contact_id).to eq(contact.id)
+        expect(contact.reload.email).to be_nil
+        expect(existing_contact.reload).to have_attributes(name: 'Other contact', email: 'other@example.com')
       end
     end
 

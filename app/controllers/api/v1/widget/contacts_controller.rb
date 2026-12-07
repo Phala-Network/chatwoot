@@ -8,22 +8,20 @@ class Api::V1::Widget::ContactsController < Api::V1::Widget::BaseController
   def show; end
 
   def update
-    identify_contact(@contact)
+    @contact_inbox.with_lock do
+      @contact = @contact_inbox.contact
+      # Switching identities requires a new widget token from set_user.
+      identify_contact unless a_different_contact?
+    end
   end
 
   def set_user
-    contact = nil
-
-    if a_different_contact?
-      @contact_inbox, @widget_auth_token = build_contact_inbox_with_token(@web_widget)
-      contact = @contact_inbox.contact
-    else
-      contact = @contact
+    @contact_inbox.with_lock do
+      @contact = @contact_inbox.contact
+      @contact_inbox, @widget_auth_token = build_contact_inbox_with_token(@web_widget) if a_different_contact?
+      @contact = @contact_inbox.contact
+      identify_contact
     end
-
-    @contact_inbox.update(hmac_verified: true) if should_verify_hmac?
-
-    identify_contact(contact)
   end
 
   # TODO : clean up this with proper routes delete contacts/custom_attributes
@@ -35,30 +33,31 @@ class Api::V1::Widget::ContactsController < Api::V1::Widget::BaseController
 
   private
 
-  def identify_contact(contact)
-    action_params = {
-      contact: contact,
+  def identify_contact
+    contact_identify_action = ContactIdentifyAction.new(
+      contact: @contact,
       params: identify_params,
-      discard_invalid_attrs: true
-    }
-    action_params[:allow_unidentified_merge] = false if unverified_restricted_widget?
-
-    contact_identify_action = ContactIdentifyAction.new(**action_params)
+      discard_invalid_attrs: true,
+      allow_unidentified_merge: false,
+      verified_identifier: verified_identifier
+    )
     @contact = contact_identify_action.perform
+    @contact_inbox.update!(hmac_verified: true) if verified_identifier && !@contact_inbox.hmac_verified?
   end
 
   def identify_params
     identify = permitted_params.to_h.deep_symbolize_keys
-    identify.delete(:avatar_url) unless @contact_inbox.hmac_verified?
+    identify.delete(:avatar_url) unless @contact_inbox.hmac_verified? || verified_identifier
     identify
   end
 
-  def unverified_restricted_widget?
-    (@web_widget.hmac_mandatory? || @web_widget.identified_contacts_only?) && !@contact_inbox.hmac_verified?
+  def action_requires_identification?
+    super && (a_different_contact? || !verified_identifier)
   end
 
   def a_different_contact?
-    @contact.identifier.present? && @contact.identifier != permitted_params[:identifier]
+    identifier = permitted_params[:identifier].presence
+    identifier && @contact.identifier.present? && @contact.identifier != identifier.to_s
   end
 
   # The plain update endpoint is also used for anonymous prechat updates
@@ -80,7 +79,7 @@ class Api::V1::Widget::ContactsController < Api::V1::Widget::BaseController
   def validate_hmac
     return unless should_verify_hmac?
 
-    render json: { error: 'HMAC failed: Invalid Identifier Hash Provided' }, status: :unauthorized unless valid_hmac?
+    render json: { error: 'HMAC failed: Invalid Identifier Hash Provided' }, status: :unauthorized unless verified_identifier
   end
 
   def should_verify_hmac?
@@ -89,15 +88,22 @@ class Api::V1::Widget::ContactsController < Api::V1::Widget::BaseController
     params[:identifier_hash].present?
   end
 
-  def valid_hmac?
-    return false if params[:identifier].blank?
+  def verified_identifier
+    return @verified_identifier if defined?(@verified_identifier)
+
+    identifier = permitted_params[:identifier].presence&.to_s
+    identifier_hash = permitted_params[:identifier_hash].presence&.to_s
+    @verified_identifier = valid_hmac?(identifier, identifier_hash) ? identifier : nil
+  end
+
+  def valid_hmac?(identifier, identifier_hash)
+    return false if identifier.blank? || identifier_hash.blank?
 
     expected_hash = OpenSSL::HMAC.hexdigest(
       'sha256',
       @web_widget.hmac_token,
-      params[:identifier].to_s
+      identifier
     )
-    identifier_hash = params[:identifier_hash].to_s
     return false unless identifier_hash.bytesize == expected_hash.bytesize
 
     ActiveSupport::SecurityUtils.secure_compare(identifier_hash, expected_hash)

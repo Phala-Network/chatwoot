@@ -33,7 +33,7 @@ RSpec.describe '/api/v1/widget/contacts', type: :request do
               as: :json
 
         expect(response).to have_http_status(:success)
-        expected_params = { contact: contact, params: params, discard_invalid_attrs: true }
+        expected_params = { contact: contact, params: params, discard_invalid_attrs: true, allow_unidentified_merge: false, verified_identifier: nil }
         expect(ContactIdentifyAction).to have_received(:new).with(expected_params)
         expect(identify_action).to have_received(:perform)
       end
@@ -172,6 +172,24 @@ RSpec.describe '/api/v1/widget/contacts', type: :request do
         expect(response).to have_http_status(:success)
         expect(contact.reload.email).to eq('updated@test.com')
       end
+
+      it 'binds the verified identifier and discards conflicting email and phone' do
+        identified_contact = create(:contact, account: account, identifier: 'returning-visitor')
+        other_contact = create(:contact, account: account, email: 'other@example.com', phone_number: '+15555550100')
+        identifier_hash = OpenSSL::HMAC.hexdigest('sha256', web_widget.hmac_token, identified_contact.identifier)
+
+        patch '/api/v1/widget/contact',
+              params: { website_token: web_widget.website_token, identifier: identified_contact.identifier, identifier_hash: identifier_hash,
+                        email: other_contact.email, phone_number: other_contact.phone_number },
+              headers: { 'X-Auth-Token' => token },
+              as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(response.parsed_body['id']).to eq(identified_contact.id)
+        expect(contact_inbox.reload).to have_attributes(hmac_verified: true, contact_id: identified_contact.id)
+        expect(identified_contact.reload).to have_attributes(identifier: 'returning-visitor', email: 'test@test.com', phone_number: '+745623239')
+        expect(other_contact.reload).to have_attributes(identifier: nil, email: 'other@example.com', phone_number: '+15555550100')
+      end
     end
   end
 
@@ -222,7 +240,7 @@ RSpec.describe '/api/v1/widget/contacts', type: :request do
         expect(victim.reload.name).to eq('Victim')
       end
 
-      it 'succeeds when a valid identifier_hash is provided' do
+      it 'verifies the session and merges it into the contact that owns the proven identifier' do
         patch '/api/v1/widget/contact',
               params: { website_token: web_widget.website_token, identifier: 'victim-identifier',
                         identifier_hash: correct_identifier_hash, name: 'Legit' },
@@ -230,6 +248,25 @@ RSpec.describe '/api/v1/widget/contacts', type: :request do
               as: :json
 
         expect(response).to have_http_status(:success)
+        expect(response.parsed_body['id']).to eq(victim.id)
+        expect(contact_inbox.reload).to have_attributes(hmac_verified: true, contact_id: victim.id)
+        expect(victim.reload.name).to eq('Legit')
+        expect(Contact.exists?(contact.id)).to be(false)
+      end
+
+      it 'keeps the existing identity on an update for a different signed identifier' do
+        contact.update!(identifier: 'current-visitor')
+        contact_inbox.update!(hmac_verified: true)
+
+        patch '/api/v1/widget/contact',
+              params: { website_token: web_widget.website_token, identifier: victim.identifier, identifier_hash: correct_identifier_hash },
+              headers: { 'X-Auth-Token' => token },
+              as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(response.parsed_body['id']).to eq(contact.id)
+        expect(contact_inbox.reload.contact_id).to eq(contact.id)
+        expect(contact.reload.identifier).to eq('current-visitor')
       end
     end
 

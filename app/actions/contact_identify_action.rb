@@ -7,9 +7,10 @@
 
 class ContactIdentifyAction
   include UrlHelper
-  pattr_initialize [:contact!, :params!, { retain_original_contact_name: false, discard_invalid_attrs: false, allow_unidentified_merge: true }]
+  pattr_initialize [:contact!, :params!, :verified_identifier,
+                    { retain_original_contact_name: false, discard_invalid_attrs: false, allow_unidentified_merge: true }]
 
-  # Details the request sent that matched another identified contact, so they were not saved
+  # Submitted details that matched a contact the request could not merge into.
   attr_reader :unverified_matches
 
   def perform
@@ -76,11 +77,6 @@ class ContactIdentifyAction
   def merge_contacts?(existing_contact, key)
     return if existing_contact.blank?
 
-    # Never merge into a contact that already owns an identifier unless the request
-    # supplies the matching one. This also covers the blank-identifier case: an
-    # unverified/anonymous request must not take over an identified contact just by
-    # matching its email or phone_number. Merges into non-identified contacts
-    # (anonymous dedup) are still allowed unless explicitly disallowed.
     if unmergeable_contact?(existing_contact)
       # we will remove attribute from update list
       @attributes_to_update.delete(key)
@@ -97,9 +93,10 @@ class ContactIdentifyAction
   end
 
   def unmergeable_contact?(existing_contact)
-    return true if existing_contact.identifier.present? && existing_contact.identifier != params[:identifier]
+    return existing_contact.identifier.present? && existing_contact.identifier != params[:identifier] if allow_unidentified_merge
+    return false if existing_contact == @contact
 
-    !allow_unidentified_merge && existing_contact != @contact
+    verified_identifier.blank? || existing_contact.identifier != verified_identifier
   end
 
   # case: contact 1: email: 1@test.com, phone: 123456789
