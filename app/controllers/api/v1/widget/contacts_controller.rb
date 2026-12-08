@@ -8,6 +8,7 @@ class Api::V1::Widget::ContactsController < Api::V1::Widget::BaseController
 
   def update
     identify_contact(@contact)
+    verify_session_on_identified_contacts_only_inbox
   end
 
   def set_user
@@ -37,11 +38,36 @@ class Api::V1::Widget::ContactsController < Api::V1::Widget::BaseController
   def identify_contact(contact)
     contact_identify_action = ContactIdentifyAction.new(
       contact: contact,
-      params: permitted_params.to_h.deep_symbolize_keys,
+      params: identify_params,
       contact_inbox: @contact_inbox,
       discard_invalid_attrs: true
     )
     @contact = contact_identify_action.perform
+  end
+
+  # An identifier is stored only with a valid proof, so an unsigned request cannot claim
+  # an identifier that its owner's verified session would later merge into.
+  # A remote avatar is fetched only for a verified session or a request that proves its identifier.
+  def identify_params
+    identify = permitted_params.to_h.deep_symbolize_keys
+    identify.delete(:identifier) unless verified_identifier?
+    identify.delete(:avatar_url) unless @contact_inbox.hmac_verified? || verified_identifier?
+    identify
+  end
+
+  def verify_session_on_identified_contacts_only_inbox
+    return unless @web_widget.identified_contacts_only? && verified_identifier?
+
+    @contact_inbox.update!(hmac_verified: true) unless @contact_inbox.hmac_verified?
+  end
+
+  # A contact update that proves its identifier may verify the session on an identified-contacts-only inbox.
+  def action_requires_identification?
+    super && !verified_identifier?
+  end
+
+  def verified_identifier?
+    params[:identifier].present? && identity_proof.verified?
   end
 
   def a_different_contact?
@@ -61,10 +87,11 @@ class Api::V1::Widget::ContactsController < Api::V1::Widget::BaseController
   def validate_hmac
     return unless should_verify_hmac?
 
-    render json: { error: 'HMAC failed: Invalid Identifier Hash Provided' }, status: :unauthorized unless identity_proof.verified?
+    render json: { error: 'HMAC failed: Invalid Identifier Hash Provided' }, status: :unauthorized unless verified_identifier?
   end
 
   def should_verify_hmac?
+    return true if @web_widget.identified_contacts_only?
     return false if identity_proof.none? && !@web_widget.hmac_mandatory
 
     # Taking an extra caution that the hmac is triggered whenever identifier is present

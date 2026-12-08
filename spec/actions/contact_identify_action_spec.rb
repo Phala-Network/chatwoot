@@ -160,6 +160,48 @@ describe ContactIdentifyAction do
       end
     end
 
+    context 'when the matching contact has another unverified widget session' do
+      let(:verified_inbox) { create(:inbox, account: account) }
+      let!(:claimed_contact) { create(:contact, account: account, email: 'owner@test.com', phone_number: '+919999888877') }
+
+      before do
+        create(:contact_inbox, contact: claimed_contact, inbox: create(:inbox, account: account), hmac_verified: false)
+        contact_inbox.update!(inbox: verified_inbox, hmac_verified: true)
+      end
+
+      it 'binds the proven identifier on the requesting contact and discards the email' do
+        result = described_class.new(contact: contact, contact_inbox: contact_inbox,
+                                     params: { identifier: 'owner-1', email: 'owner@test.com' }, discard_invalid_attrs: true).perform
+
+        expect(result.id).to eq contact.id
+        expect(result).to have_attributes(identifier: 'owner-1', email: nil)
+        expect(contact_inbox.reload.contact_id).to eq contact.id
+        expect(claimed_contact.reload).to have_attributes(identifier: nil, email: 'owner@test.com')
+      end
+
+      it 'does not merge by phone number either' do
+        result = described_class.new(contact: contact, contact_inbox: contact_inbox, params: { phone_number: '+919999888877' }).perform
+
+        expect(result.id).to eq contact.id
+        expect(result.phone_number).to be_nil
+        expect(claimed_contact.reload.phone_number).to eq '+919999888877'
+      end
+    end
+
+    context 'when the matching contact only has sessions from other channels' do
+      it 'merges into the contact created by an email inbox' do
+        email_contact = create(:contact, account: account, email: 'owner@test.com')
+        create(:contact_inbox, contact: email_contact, inbox: create(:channel_email, account: account).inbox)
+
+        params = { identifier: 'owner-1', email: 'owner@test.com' }
+        result = described_class.new(contact: contact, contact_inbox: contact_inbox, params: params).perform
+
+        expect(result.id).to eq email_contact.id
+        expect(result.identifier).to eq 'owner-1'
+        expect(contact_inbox.reload.contact_id).to eq email_contact.id
+      end
+    end
+
     context 'when contacts with blank identifiers exist and identify action is called with blank identifier' do
       it 'updates the attributes of contact passed in to identify action' do
         create(:contact, account: account, identifier: '')

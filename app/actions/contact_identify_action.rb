@@ -73,6 +73,8 @@ class ContactIdentifyAction
   def merge_contacts?(existing_contact, key)
     return if existing_contact.blank?
 
+    return discard_attribute(key) if claimed_by_unverified_widget_session?(existing_contact, key)
+
     return true if params[:identifier].blank? && anonymous_widget_visitor_on_open_inbox?
 
     # we want to prevent merging contacts with different identifiers
@@ -94,6 +96,23 @@ class ContactIdentifyAction
     return false if contact_inbox.hmac_verified?
 
     @contact.identifier.blank? && contact_inbox.inbox.web_widget? && !contact_inbox.inbox.channel.hmac_mandatory
+  end
+
+  # Email and phone number are unproven. A widget visitor can claim them on its own contact before the owner arrives,
+  # so the owner's session never moves into a contact that another unverified widget session still writes to.
+  def claimed_by_unverified_widget_session?(existing_contact, key)
+    return false if key == :identifier || existing_contact == @contact
+
+    existing_contact.contact_inboxes
+                    .where(hmac_verified: false)
+                    .where.not(id: contact_inbox.id)
+                    .joins(:inbox)
+                    .exists?(inboxes: { channel_type: 'Channel::WebWidget' })
+  end
+
+  def discard_attribute(key)
+    @attributes_to_update.delete(key)
+    false
   end
 
   # case: contact 1: email: 1@test.com, phone: 123456789
