@@ -26,14 +26,14 @@ RSpec.describe '/api/v1/widget/contacts', type: :request do
         allow(identify_action).to receive(:perform).and_return(contact)
       end
 
-      it 'calls contact identify' do
+      it 'calls contact identify without the unsigned identifier' do
         patch '/api/v1/widget/contact',
               params: params,
               headers: { 'X-Auth-Token' => token },
               as: :json
 
         expect(response).to have_http_status(:success)
-        expected_params = { contact: contact, params: params, contact_inbox: contact_inbox, discard_invalid_attrs: true }
+        expected_params = { contact: contact, params: params.except(:identifier), contact_inbox: contact_inbox, discard_invalid_attrs: true }
         expect(ContactIdentifyAction).to have_received(:new).with(expected_params)
         expect(identify_action).to have_received(:perform)
       end
@@ -161,6 +161,21 @@ RSpec.describe '/api/v1/widget/contacts', type: :request do
         expect(contact.reload.name).to eq('Original')
       end
 
+      it 'verifies the session when the update proves its identifier' do
+        contact.update!(identifier: 'existing-user')
+        identifier_hash = OpenSSL::HMAC.hexdigest('sha256', web_widget.hmac_token, 'existing-user')
+
+        patch '/api/v1/widget/contact',
+              params: { website_token: web_widget.website_token, identifier: 'existing-user', identifier_hash: identifier_hash,
+                        email: 'updated@test.com' },
+              headers: { 'X-Auth-Token' => token },
+              as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(contact_inbox.reload.hmac_verified).to be(true)
+        expect(contact.reload.email).to eq('updated@test.com')
+      end
+
       it 'allows an identified anonymous update' do
         contact_inbox.update!(hmac_verified: true)
 
@@ -233,6 +248,22 @@ RSpec.describe '/api/v1/widget/contacts', type: :request do
       end
     end
 
+    context 'when only custom attributes are supplied without an identifier' do
+      it 'does not verify the session or merge into the identified contact with the same email' do
+        victim.update!(email: 'victim@test.com', custom_attributes: { plan: 'pro' })
+
+        patch '/api/v1/widget/contact',
+              params: { website_token: web_widget.website_token, email: 'victim@test.com', custom_attributes: { role: 'attacker' } },
+              headers: { 'X-Auth-Token' => token },
+              as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(response.parsed_body['id']).to eq(contact.id)
+        expect(contact_inbox.reload).to have_attributes(contact_id: contact.id, hmac_verified: false)
+        expect(victim.reload).to have_attributes(email: 'victim@test.com', custom_attributes: { 'plan' => 'pro' })
+      end
+    end
+
     context 'when no identifier is supplied (anonymous prechat update)' do
       it 'allows updating name/email without an identifier_hash' do
         patch '/api/v1/widget/contact',
@@ -244,6 +275,32 @@ RSpec.describe '/api/v1/widget/contacts', type: :request do
         expect(Contact.from_email('prechat@test.com')).to be_present
         expect(response).to have_http_status(:success)
       end
+    end
+  end
+
+  describe 'PATCH /api/v1/widget/contact avatar_url' do
+    before { allow(Avatar::AvatarFromUrlJob).to receive(:perform_later) }
+
+    it 'does not fetch the avatar for an unverified session' do
+      patch '/api/v1/widget/contact',
+            params: { website_token: web_widget.website_token, avatar_url: 'https://evil.example/avatar.png' },
+            headers: { 'X-Auth-Token' => token },
+            as: :json
+
+      expect(response).to have_http_status(:success)
+      expect(Avatar::AvatarFromUrlJob).not_to have_received(:perform_later)
+    end
+
+    it 'fetches the avatar for a verified session' do
+      contact_inbox.update!(hmac_verified: true)
+
+      patch '/api/v1/widget/contact',
+            params: { website_token: web_widget.website_token, avatar_url: 'https://assets.example/avatar.png' },
+            headers: { 'X-Auth-Token' => token },
+            as: :json
+
+      expect(response).to have_http_status(:success)
+      expect(Avatar::AvatarFromUrlJob).to have_received(:perform_later).with(contact, 'https://assets.example/avatar.png')
     end
   end
 
@@ -316,18 +373,126 @@ RSpec.describe '/api/v1/widget/contacts', type: :request do
       end
     end
 
+    context 'when custom attributes are supplied without an identifier on mandatory hmac' do
+      let(:web_widget) { create(:channel_widget, account: account, hmac_mandatory: true) }
+      let!(:victim) { create(:contact, account: account, identifier: 'victim-user', email: 'victim@test.com', custom_attributes: { plan: 'pro' }) }
+
+      it 'does not verify the session or merge into the identified contact' do
+        patch '/api/v1/widget/contact/set_user',
+              params: { website_token: web_widget.website_token, email: 'victim@test.com', custom_attributes: { role: 'attacker' } },
+              headers: { 'X-Auth-Token' => token },
+              as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(response.parsed_body['id']).to eq(contact.id)
+        expect(contact_inbox.reload).to have_attributes(contact_id: contact.id, hmac_verified: false)
+        expect(victim.reload).to have_attributes(email: 'victim@test.com', custom_attributes: { 'plan' => 'pro' })
+      end
+
+      it 'rejects an empty identifier even with its hash' do
+        patch '/api/v1/widget/contact/set_user',
+              params: { website_token: web_widget.website_token, identifier: '',
+                        identifier_hash: OpenSSL::HMAC.hexdigest('sha256', web_widget.hmac_token, '') },
+              headers: { 'X-Auth-Token' => token },
+              as: :json
+
+        expect(response).to have_http_status(:unauthorized)
+        expect(contact_inbox.reload.hmac_verified).to be(false)
+      end
+    end
+
+    context 'when identified contacts are required without mandatory hmac' do
+      let(:web_widget) { create(:channel_widget, account: account, hmac_mandatory: false, identified_contacts_only: true) }
+      let!(:victim) { create(:contact, account: account, identifier: 'victim-user', name: 'Victim') }
+
+      it 'rejects an identifier without a hash and leaves the identified contact untouched' do
+        allow(Avatar::AvatarFromUrlJob).to receive(:perform_later)
+
+        patch '/api/v1/widget/contact/set_user',
+              params: { website_token: web_widget.website_token, identifier: 'victim-user', name: 'Attacker',
+                        avatar_url: 'https://evil.example/avatar.png' },
+              headers: { 'X-Auth-Token' => token },
+              as: :json
+
+        expect(response).to have_http_status(:unauthorized)
+        expect(victim.reload.name).to eq('Victim')
+        expect(Avatar::AvatarFromUrlJob).not_to have_received(:perform_later)
+      end
+
+      it 'rejects custom attributes without an identifier' do
+        patch '/api/v1/widget/contact/set_user',
+              params: { website_token: web_widget.website_token, email: 'test@test.com', custom_attributes: { role: 'attacker' } },
+              headers: { 'X-Auth-Token' => token },
+              as: :json
+
+        expect(response).to have_http_status(:unauthorized)
+        expect(contact_inbox.reload.hmac_verified).to be(false)
+      end
+
+      it 'verifies the session when the identifier hash is valid' do
+        patch '/api/v1/widget/contact/set_user',
+              params: params.merge(identifier_hash: correct_identifier_hash),
+              headers: { 'X-Auth-Token' => token },
+              as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(contact_inbox.reload.hmac_verified).to be(true)
+        expect(contact.reload.identifier).to eq('test')
+      end
+    end
+
     context 'without mandatory hmac' do
       let(:web_widget) { create(:channel_widget, account: account, hmac_mandatory: false) }
 
-      it 'identifies the contact without verifying the session when no identifier hash is provided' do
+      it 'does not store an unsigned identifier or fetch the avatar' do
+        allow(Avatar::AvatarFromUrlJob).to receive(:perform_later)
+
+        patch '/api/v1/widget/contact/set_user',
+              params: params.merge(name: 'Guest profile', avatar_url: 'https://evil.example/avatar.png'),
+              headers: { 'X-Auth-Token' => token },
+              as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(contact.reload).to have_attributes(identifier: nil, name: 'Guest profile')
+        expect(contact_inbox.reload.hmac_verified).to be(false)
+        expect(Avatar::AvatarFromUrlJob).not_to have_received(:perform_later)
+      end
+
+      it 'keeps an unsigned profile separate from a later verified session for the same identifier' do
         patch '/api/v1/widget/contact/set_user',
               params: params,
               headers: { 'X-Auth-Token' => token },
               as: :json
 
+        signed_widget = create(:channel_widget, account: account, hmac_mandatory: true)
+        signed_contact = create(:contact, account: account, email: 'verified@example.com')
+        signed_inbox = create(:contact_inbox, contact: signed_contact, inbox: signed_widget.inbox)
+        signed_token = Widget::TokenService.new(payload: { source_id: signed_inbox.source_id, inbox_id: signed_widget.inbox.id }).generate_token
+        identifier_hash = OpenSSL::HMAC.hexdigest('sha256', signed_widget.hmac_token, params[:identifier])
+
+        patch '/api/v1/widget/contact/set_user',
+              params: { website_token: signed_widget.website_token, identifier: params[:identifier], identifier_hash: identifier_hash },
+              headers: { 'X-Auth-Token' => signed_token },
+              as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(signed_inbox.reload).to have_attributes(contact_id: signed_contact.id, hmac_verified: true)
+        expect(signed_contact.reload).to have_attributes(identifier: params[:identifier], email: 'verified@example.com')
+        expect(contact_inbox.reload).to have_attributes(contact_id: contact.id, hmac_verified: false)
+        expect(contact.reload.identifier).to be_nil
+      end
+
+      it 'stores the identifier and fetches the avatar when the identifier hash is valid' do
+        allow(Avatar::AvatarFromUrlJob).to receive(:perform_later)
+
+        patch '/api/v1/widget/contact/set_user',
+              params: params.merge(identifier_hash: correct_identifier_hash, avatar_url: 'https://assets.example/a.png'),
+              headers: { 'X-Auth-Token' => token },
+              as: :json
+
         expect(response).to have_http_status(:success)
         expect(contact.reload.identifier).to eq('test')
-        expect(contact_inbox.reload.hmac_verified).to be(false)
+        expect(Avatar::AvatarFromUrlJob).to have_received(:perform_later).with(contact, 'https://assets.example/a.png')
       end
 
       it 'verifies the session when correct identifier hash is provided' do
