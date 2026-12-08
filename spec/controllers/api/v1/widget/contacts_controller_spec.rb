@@ -528,6 +528,46 @@ RSpec.describe '/api/v1/widget/contacts', type: :request do
     end
   end
 
+  describe 'an email claimed by an anonymous session on another widget' do
+    let(:anonymous_widget) { create(:channel_widget, account: account, hmac_mandatory: true) }
+    let(:signed_widget) { create(:channel_widget, account: account, hmac_mandatory: true) }
+    let(:attacker) { create(:contact, account: account) }
+    let(:attacker_inbox) { create(:contact_inbox, contact: attacker, inbox: anonymous_widget.inbox) }
+    let(:attacker_token) do
+      Widget::TokenService.new(payload: { source_id: attacker_inbox.source_id, inbox_id: anonymous_widget.inbox.id }).generate_token
+    end
+    let(:victim) { create(:contact, account: account) }
+    let(:victim_inbox) { create(:contact_inbox, contact: victim, inbox: signed_widget.inbox) }
+    let(:victim_token) do
+      Widget::TokenService.new(payload: { source_id: victim_inbox.source_id, inbox_id: signed_widget.inbox.id }).generate_token
+    end
+
+    it 'keeps the verified owner and the anonymous session on separate contacts' do
+      patch '/api/v1/widget/contact',
+            params: { website_token: anonymous_widget.website_token, email: 'victim@example.com' },
+            headers: { 'X-Auth-Token' => attacker_token },
+            as: :json
+      expect(attacker.reload.email).to eq('victim@example.com')
+
+      patch '/api/v1/widget/contact/set_user',
+            params: { website_token: signed_widget.website_token, identifier: 'victim-id', email: 'victim@example.com',
+                      identifier_hash: OpenSSL::HMAC.hexdigest('sha256', signed_widget.hmac_token, 'victim-id') },
+            headers: { 'X-Auth-Token' => victim_token },
+            as: :json
+      expect(response).to have_http_status(:success)
+      expect(victim_inbox.reload).to have_attributes(contact_id: victim.id, hmac_verified: true)
+      expect(victim.reload).to have_attributes(identifier: 'victim-id', email: nil)
+
+      patch '/api/v1/widget/contact',
+            params: { website_token: anonymous_widget.website_token, name: 'Attacker', custom_attributes: { plan: 'free' } },
+            headers: { 'X-Auth-Token' => attacker_token },
+            as: :json
+      expect(attacker_inbox.reload.contact_id).to eq(attacker.id)
+      expect(attacker.reload).to have_attributes(identifier: nil, name: 'Attacker', custom_attributes: { 'plan' => 'free' })
+      expect(victim.reload).to have_attributes(identifier: 'victim-id', custom_attributes: {})
+    end
+  end
+
   describe 'POST /api/v1/widget/destroy_custom_attributes' do
     let(:params) { { website_token: web_widget.website_token, identifier: 'test', custom_attributes: ['test'] } }
 
