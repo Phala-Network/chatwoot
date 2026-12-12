@@ -61,10 +61,10 @@ RSpec.describe ConversationReplyMailer do
         expect(mail.subject).to eq('Re: Mail Subject')
       end
 
-      it 'omits a reply sent to the conversation address from another email' do
+      it 'omits unthreaded mail sent to the conversation address even when the sender matches the contact' do
         message
         inbound_email = create_inbound_email_from_mail(
-          from: 'other@example.com', to: "reply+#{conversation.uuid}@example.com", body: 'Private incoming reply'
+          from: conversation.contact.email, to: "reply+#{conversation.uuid}@example.com", body: 'Private incoming reply'
         )
         ReplyMailbox.receive(inbound_email)
 

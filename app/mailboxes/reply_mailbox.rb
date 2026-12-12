@@ -41,9 +41,9 @@ class ReplyMailbox < ApplicationMailbox
   end
 
   def private_reply?
-    return false unless @conversation_finder.matched_strategy == Mailbox::ConversationFinderStrategies::ReceiverUuidStrategy
+    strategy = @conversation_finder.matched_strategy
+    return false unless strategy.is_a?(Mailbox::ConversationFinderStrategies::ReceiverUuidStrategy)
 
-    contact_email = @conversation.contact.email.presence
-    !contact_email&.casecmp?(processed_mail.original_sender)
+    !strategy.reply_in_thread?(@conversation)
   end
 end

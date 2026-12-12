@@ -1,16 +1,4 @@
 class Mailbox::ConversationFinderStrategies::ReferencesStrategy < Mailbox::ConversationFinderStrategies::BaseStrategy
-  # Patterns from ApplicationMailbox
-  MESSAGE_PATTERN = %r{conversation/([a-zA-Z0-9-]+)/messages/(\d+)@}
-
-  # FALLBACK_PATTERN is used when building References headers in ConversationReplyMailer
-  # when there's no actual message to reply to (see app/mailers/conversation_reply_mailer.rb#in_reply_to_email).
-  # This happens when:
-  # - A conversation is started by an agent (no incoming message yet)
-  # - The conversation originated from a non-email channel (widget, WhatsApp, etc.) but is now using email
-  # - The incoming message doesn't have email metadata with a message_id
-  # In these cases, we use a conversation-level identifier instead of a message-level one.
-  FALLBACK_PATTERN = %r{account/(\d+)/conversation/([a-zA-Z0-9-]+)@}
-
   def initialize(mail)
     super(mail)
     # Get channel once upfront to use for scoped queries
@@ -46,15 +34,5 @@ class Mailbox::ConversationFinderStrategies::ReferencesStrategy < Mailbox::Conve
     # Replies to a forwarded email start a new conversation with the forward recipient
     message = Message.find_by(source_id: reference, inbox_id: @channel.inbox.id)
     message&.conversation unless message&.forwarded?
-  end
-
-  def extract_uuid_from_patterns(message_id)
-    match = MESSAGE_PATTERN.match(message_id)
-    return match[1] if match
-
-    match = FALLBACK_PATTERN.match(message_id)
-    return match[2] if match
-
-    nil
   end
 end

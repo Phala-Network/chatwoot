@@ -17,19 +17,15 @@ RSpec.describe ReplyMailbox do
     end
 
     context 'with reply uuid present' do
-      let(:contact_email) { 'sony@chatwoot.com' }
-
       before do
         # this UUID is hardcoded in the reply.eml, that's why we are updating this
-        conversation.uuid = '6bdc3f4d-0bec-4515-a284-5d916fdde489'
-        conversation.save!
-        conversation.contact.update!(email: contact_email)
-        reply_mail.mail.from = 'SONY@CHATWOOT.COM'
+        conversation.update!(uuid: '6bdc3f4d-0bec-4515-a284-5d916fdde489')
+        reply_mail.mail['In-Reply-To'] = "<conversation/#{conversation.uuid}/messages/123@example.com>"
 
         described_subject
       end
 
-      it 'stores a case-insensitive sender match as a public incoming message' do
+      it 'stores an In-Reply-To naming this conversation as a public incoming message' do
         expect(conversation.messages.last).to have_attributes(
           content: "Let's talk about these images:", message_type: 'incoming', private: false
         )
@@ -46,21 +42,61 @@ RSpec.describe ReplyMailbox do
       it 'set proper content_type' do
         expect(conversation.messages.last.content_type).to eq('incoming_email')
       end
+    end
 
-      context 'when the contact email differs from the sender' do
-        let(:contact_email) { 'contact@example.com' }
+    context 'with replies to a conversation address in an email inbox without IMAP' do
+      let(:email_channel) { create(:channel_email, account: account, imap_enabled: false) }
+      let(:conversation) { create(:conversation, inbox: email_channel.inbox, account: account) }
+      let(:reply_address) { "reply+#{conversation.uuid}@example.com" }
 
-        it 'stores the reply as a private incoming message' do
-          expect(conversation.messages.incoming.last).to be_private
-        end
+      it 'keeps a reply-all from a CC participant public when References names this conversation' do
+        cc_email = 'participant@example.com'
+        create(:message, account: account, conversation: conversation, message_type: :outgoing,
+                         content_attributes: { cc_emails: [cc_email] })
+        inbound_email = create_inbound_email_from_mail(
+          from: cc_email, to: reply_address, cc: conversation.contact.email, body: 'Reply to everyone',
+          references: "<earlier@example.com> <account/#{account.id}/conversation/#{conversation.uuid}@example.com>"
+        )
+
+        described_class.receive inbound_email
+
+        expect(conversation.messages.incoming.last).to have_attributes(content: 'Reply to everyone', private: false)
       end
 
-      context 'when the contact has no email' do
-        let(:contact_email) { nil }
+      it 'keeps a reply to a stored source ID in this conversation public' do
+        original_message = create(:message, account: account, conversation: conversation, message_type: :outgoing,
+                                            source_id: 'original@example.com')
+        inbound_email = create_inbound_email_from_mail(
+          from: 'alias@example.com', to: reply_address, in_reply_to: "<#{original_message.source_id}>", body: 'Reply to original'
+        )
 
-        it 'stores the reply as a private incoming message' do
-          expect(conversation.messages.incoming.last).to be_private
-        end
+        described_class.receive inbound_email
+
+        expect(conversation.messages.incoming.last).to have_attributes(content: 'Reply to original', private: false)
+      end
+
+      it 'stores unthreaded mail as private when the From address matches the contact email' do
+        inbound_email = create_inbound_email_from_mail(
+          from: conversation.contact.email, to: reply_address, body: 'Unthreaded mail'
+        )
+
+        described_class.receive inbound_email
+
+        expect(conversation.messages.incoming.last).to have_attributes(content: 'Unthreaded mail', private: true)
+      end
+
+      it 'stores replies naming a different conversation as private' do
+        other_conversation = create(:conversation, account: account, inbox: email_channel.inbox)
+        other_message = create(:message, account: account, conversation: other_conversation, source_id: 'other@example.com')
+        inbound_email = create_inbound_email_from_mail(
+          from: conversation.contact.email, to: reply_address, body: 'Reply to another conversation',
+          in_reply_to: "<conversation/#{other_conversation.uuid}/messages/#{other_message.id}@example.com>",
+          references: "<#{other_message.source_id}>"
+        )
+
+        described_class.receive inbound_email
+
+        expect(conversation.messages.incoming.last).to have_attributes(content: 'Reply to another conversation', private: true)
       end
     end
 

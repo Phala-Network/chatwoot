@@ -45,11 +45,11 @@ RSpec.describe '/api/v1/widget/messages', type: :request do
         expect(contact_senders).to all(eq('type' => 'contact'))
       end
 
-      it 'omits a reply sent to the conversation address from another email', :skip_before do
+      it 'omits unthreaded mail sent to the conversation address even when the sender matches the contact', :skip_before do
         contact.update!(email: 'contact@example.com')
         public_message = create(:message, conversation: conversation, inbox: web_widget.inbox, account: account)
         inbound_email = create_inbound_email_from_mail(
-          from: 'other@example.com', to: "reply+#{conversation.uuid}@example.com", body: 'Private incoming reply'
+          from: contact.email, to: "reply+#{conversation.uuid}@example.com", body: 'Private incoming reply'
         )
         ReplyMailbox.receive(inbound_email)
 

@@ -9,6 +9,14 @@ class Mailbox::ConversationFinderStrategies::ReceiverUuidStrategy < Mailbox::Con
     Conversation.find_by(uuid: uuid)
   end
 
+  def reply_in_thread?(conversation)
+    message_ids = sanitize_mailbox_value(Array.wrap(mail.in_reply_to) + Array.wrap(mail.references)).compact_blank
+    return false if message_ids.empty?
+    return true if message_ids.any? { |message_id| extract_uuid_from_patterns(message_id)&.downcase == conversation.uuid }
+
+    conversation.messages.exists?(source_id: message_ids)
+  end
+
   private
 
   def extract_uuid_from_receivers
