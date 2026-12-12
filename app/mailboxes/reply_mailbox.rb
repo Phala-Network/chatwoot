@@ -13,7 +13,7 @@ class ReplyMailbox < ApplicationMailbox
     ActiveRecord::Base.transaction do
       persist_conversation_if_needed
       decorate_mail
-      create_message
+      create_message(private_message: private_reply?)
       add_attachments_to_message
     end
   end
@@ -21,7 +21,8 @@ class ReplyMailbox < ApplicationMailbox
   private
 
   def find_conversation
-    @conversation = Mailbox::ConversationFinder.new(mail).find
+    @conversation_finder = Mailbox::ConversationFinder.new(mail)
+    @conversation = @conversation_finder.find
     # Log when email is rejected
     Rails.logger.info "Email #{mail.message_id} rejected - no conversation found" unless @conversation
   end
@@ -37,5 +38,12 @@ class ReplyMailbox < ApplicationMailbox
 
   def decorate_mail
     @processed_mail = MailPresenter.new(mail, @conversation.account)
+  end
+
+  def private_reply?
+    strategy = @conversation_finder.matched_strategy
+    return false unless strategy.is_a?(Mailbox::ConversationFinderStrategies::ReceiverUuidStrategy)
+
+    !strategy.reply_in_thread?(@conversation)
   end
 end

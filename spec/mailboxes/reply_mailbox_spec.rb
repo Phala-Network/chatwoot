@@ -19,14 +19,16 @@ RSpec.describe ReplyMailbox do
     context 'with reply uuid present' do
       before do
         # this UUID is hardcoded in the reply.eml, that's why we are updating this
-        conversation.uuid = '6bdc3f4d-0bec-4515-a284-5d916fdde489'
-        conversation.save!
+        conversation.update!(uuid: '6bdc3f4d-0bec-4515-a284-5d916fdde489')
+        reply_mail.mail['In-Reply-To'] = "<conversation/#{conversation.uuid}/messages/123@example.com>"
 
         described_subject
       end
 
-      it 'add the mail content as new message on the conversation' do
-        expect(conversation.messages.last.content).to eq("Let's talk about these images:")
+      it 'stores an In-Reply-To naming this conversation as a public incoming message' do
+        expect(conversation.messages.last).to have_attributes(
+          content: "Let's talk about these images:", message_type: 'incoming', private: false
+        )
       end
 
       it 'add the attachments' do
@@ -39,6 +41,80 @@ RSpec.describe ReplyMailbox do
 
       it 'set proper content_type' do
         expect(conversation.messages.last.content_type).to eq('incoming_email')
+      end
+    end
+
+    context 'with replies to a conversation address in an email inbox without IMAP' do
+      let(:email_channel) { create(:channel_email, account: account, imap_enabled: false) }
+      let(:conversation) { create(:conversation, inbox: email_channel.inbox, account: account) }
+      let(:reply_address) { "reply+#{conversation.uuid}@example.com" }
+
+      it 'keeps a reply-all from a CC participant public when References names this conversation' do
+        cc_email = 'participant@example.com'
+        create(:message, account: account, conversation: conversation, message_type: :outgoing,
+                         content_attributes: { cc_emails: [cc_email] })
+        inbound_email = create_inbound_email_from_mail(
+          from: cc_email, to: reply_address, cc: conversation.contact.email, body: 'Reply to everyone',
+          references: "<earlier@example.com> <account/#{account.id}/conversation/#{conversation.uuid}@example.com>"
+        )
+
+        described_class.receive inbound_email
+
+        expect(conversation.messages.incoming.last).to have_attributes(content: 'Reply to everyone', private: false)
+      end
+
+      it 'keeps a reply to a stored source ID in this conversation public' do
+        original_message = create(:message, account: account, conversation: conversation, message_type: :outgoing,
+                                            source_id: 'original@example.com')
+        inbound_email = create_inbound_email_from_mail(
+          from: 'alias@example.com', to: reply_address, in_reply_to: "<#{original_message.source_id}>", body: 'Reply to original'
+        )
+
+        described_class.receive inbound_email
+
+        expect(conversation.messages.incoming.last).to have_attributes(content: 'Reply to original', private: false)
+      end
+
+      it 'stores unthreaded mail as private when the From address matches the contact email' do
+        inbound_email = create_inbound_email_from_mail(
+          from: conversation.contact.email, to: reply_address, body: 'Unthreaded mail'
+        )
+
+        described_class.receive inbound_email
+
+        expect(conversation.messages.incoming.last).to have_attributes(content: 'Unthreaded mail', private: true)
+      end
+
+      it 'keeps a verification resend private when it only references the first private email' do
+        first_email = create_inbound_email_from_mail(
+          from: 'service@example.com', to: reply_address, body: 'First verification email'
+        )
+        described_class.receive first_email
+
+        first_message_id = "<#{first_email.mail.message_id}>"
+        resend = create_inbound_email_from_mail(
+          from: 'service@example.com', to: reply_address, body: 'Second verification email',
+          in_reply_to: first_message_id, references: first_message_id
+        )
+        described_class.receive resend
+
+        expect(conversation.messages.incoming.order(:id).pluck(:content, :private)).to eq(
+          [['First verification email', true], ['Second verification email', true]]
+        )
+      end
+
+      it 'stores replies naming a different conversation as private' do
+        other_conversation = create(:conversation, account: account, inbox: email_channel.inbox)
+        other_message = create(:message, account: account, conversation: other_conversation, source_id: 'other@example.com')
+        inbound_email = create_inbound_email_from_mail(
+          from: conversation.contact.email, to: reply_address, body: 'Reply to another conversation',
+          in_reply_to: "<conversation/#{other_conversation.uuid}/messages/#{other_message.id}@example.com>",
+          references: "<#{other_message.source_id}>"
+        )
+
+        described_class.receive inbound_email
+
+        expect(conversation.messages.incoming.last).to have_attributes(content: 'Reply to another conversation', private: true)
       end
     end
 
@@ -63,7 +139,7 @@ RSpec.describe ReplyMailbox do
 
       it 'find channel with in-reply-to mail' do
         described_subject
-        expect(conversation_1.messages.last.content).to include("Let's talk about these images:")
+        expect(conversation_1.messages.last).to have_attributes(content: include("Let's talk about these images:"), private: false)
       end
     end
 

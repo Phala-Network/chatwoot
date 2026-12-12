@@ -62,6 +62,7 @@ module ReferencesHeaderBuilder
     # Use database query to find the message efficiently
     # Search for exact match or with angle brackets
     conversation.messages
+                .where(private: false)
                 .where.not(source_id: nil)
                 .where('source_id = ? OR source_id = ? OR source_id = ?',
                        normalized_id,

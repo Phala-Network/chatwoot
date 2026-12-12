@@ -1,6 +1,8 @@
 require 'rails_helper'
 
 RSpec.describe '/api/v1/widget/messages', type: :request do
+  include ActionMailbox::TestHelper
+
   let(:account) { create(:account) }
   let(:web_widget) { create(:channel_widget, account: account) }
   let(:contact) { create(:contact, account: account, email: nil) }
@@ -41,6 +43,23 @@ RSpec.describe '/api/v1/widget/messages', type: :request do
         contact_senders = senders.select { |sender| sender['type'] == 'contact' }
         expect(contact_senders).to be_present
         expect(contact_senders).to all(eq('type' => 'contact'))
+      end
+
+      it 'omits unthreaded mail sent to the conversation address even when the sender matches the contact', :skip_before do
+        contact.update!(email: 'contact@example.com')
+        public_message = create(:message, conversation: conversation, inbox: web_widget.inbox, account: account)
+        inbound_email = create_inbound_email_from_mail(
+          from: contact.email, to: "reply+#{conversation.uuid}@example.com", body: 'Private incoming reply'
+        )
+        ReplyMailbox.receive(inbound_email)
+
+        get api_v1_widget_messages_url,
+            params: { website_token: web_widget.website_token },
+            headers: { 'X-Auth-Token' => token },
+            as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(response.parsed_body['payload'].pluck('id')).to contain_exactly(public_message.id)
       end
 
       it 'keeps the agent details for an agent sender' do

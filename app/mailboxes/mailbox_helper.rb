@@ -5,12 +5,12 @@ module MailboxHelper
 
   private
 
-  def create_message
+  def create_message(private_message: false)
     Rails.logger.info "[MailboxHelper] Creating message #{processed_mail.message_id}"
     source_id = sanitize_mailbox_value(processed_mail.message_id)
     return if @conversation.messages.find_by(source_id: source_id).present?
 
-    @message = @conversation.messages.create!(sanitized_message_attributes(source_id))
+    @message = @conversation.messages.create!(sanitized_message_attributes(source_id).merge(private: private_message))
   end
 
   def add_attachments_to_message
