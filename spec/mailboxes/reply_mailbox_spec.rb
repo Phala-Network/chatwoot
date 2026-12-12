@@ -85,6 +85,24 @@ RSpec.describe ReplyMailbox do
         expect(conversation.messages.incoming.last).to have_attributes(content: 'Unthreaded mail', private: true)
       end
 
+      it 'keeps a verification resend private when it only references the first private email' do
+        first_email = create_inbound_email_from_mail(
+          from: 'service@example.com', to: reply_address, body: 'First verification email'
+        )
+        described_class.receive first_email
+
+        first_message_id = "<#{first_email.mail.message_id}>"
+        resend = create_inbound_email_from_mail(
+          from: 'service@example.com', to: reply_address, body: 'Second verification email',
+          in_reply_to: first_message_id, references: first_message_id
+        )
+        described_class.receive resend
+
+        expect(conversation.messages.incoming.order(:id).pluck(:content, :private)).to eq(
+          [['First verification email', true], ['Second verification email', true]]
+        )
+      end
+
       it 'stores replies naming a different conversation as private' do
         other_conversation = create(:conversation, account: account, inbox: email_channel.inbox)
         other_message = create(:message, account: account, conversation: other_conversation, source_id: 'other@example.com')

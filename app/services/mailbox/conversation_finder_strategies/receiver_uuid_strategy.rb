@@ -2,6 +2,10 @@ class Mailbox::ConversationFinderStrategies::ReceiverUuidStrategy < Mailbox::Con
   # Pattern from ApplicationMailbox::REPLY_EMAIL_UUID_PATTERN
   UUID_PATTERN = /^reply\+([0-9a-f]{8}\b-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-\b[0-9a-f]{12})$/i
 
+  # Message-level and conversation-level identifiers emitted by ConversationReplyMailer.
+  MESSAGE_PATTERN = %r{conversation/([a-zA-Z0-9-]+)/messages/(\d+)@}
+  FALLBACK_PATTERN = %r{account/(\d+)/conversation/([a-zA-Z0-9-]+)@}
+
   def find
     uuid = extract_uuid_from_receivers
     return nil unless uuid
@@ -14,10 +18,18 @@ class Mailbox::ConversationFinderStrategies::ReceiverUuidStrategy < Mailbox::Con
     return false if message_ids.empty?
     return true if message_ids.any? { |message_id| extract_uuid_from_patterns(message_id)&.downcase == conversation.uuid }
 
-    conversation.messages.exists?(source_id: message_ids)
+    conversation.messages.where(private: false).exists?(source_id: message_ids)
   end
 
   private
+
+  def extract_uuid_from_patterns(message_id)
+    match = MESSAGE_PATTERN.match(message_id)
+    return match[1] if match
+
+    match = FALLBACK_PATTERN.match(message_id)
+    match[2] if match
+  end
 
   def extract_uuid_from_receivers
     mail_presenter = MailPresenter.new(mail)
