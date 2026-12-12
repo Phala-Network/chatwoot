@@ -3,6 +3,8 @@
 require 'rails_helper'
 
 RSpec.describe ConversationReplyMailer do
+  include ActionMailbox::TestHelper
+
   describe 'reply' do
     let!(:account) { create(:account) }
     let!(:agent) { create(:user, email: 'agent1@example.com', account: account) }
@@ -45,7 +47,6 @@ RSpec.describe ConversationReplyMailer do
                })
       end
 
-      let(:private_message) { create(:message, account: account, content: 'This is a private message', conversation: conversation) }
       let(:mail) { described_class.reply_with_summary(message.conversation, message.id).deliver_now }
       let(:cc_mail) { described_class.reply_with_summary(cc_message.conversation, message.id).deliver_now }
 
@@ -60,13 +61,28 @@ RSpec.describe ConversationReplyMailer do
         expect(mail.subject).to eq('Re: Mail Subject')
       end
 
-      it 'not have private notes' do
-        # make the message private
-        private_message.private = true
-        private_message.save!
+      it 'omits a reply sent to the conversation address from another email' do
+        message
+        inbound_email = create_inbound_email_from_mail(
+          from: 'other@example.com', to: "reply+#{conversation.uuid}@example.com", body: 'Private incoming reply'
+        )
+        ReplyMailbox.receive(inbound_email)
 
-        expect(mail.body.decoded).not_to include(private_message.content)
+        expect(mail.body.decoded).not_to include('Private incoming reply')
         expect(mail.body.decoded).to include(message.content)
+      end
+
+      it 'uses the latest public incoming email for reply threading' do
+        message
+        create(:message, conversation: conversation, account: account, message_type: :incoming, content_type: :incoming_email,
+                         source_id: 'public@example.com',
+                         content_attributes: { email: { message_id: 'public@example.com', references: ['earlier@example.com'] } })
+        create(:message, conversation: conversation, account: account, message_type: :incoming, content_type: :incoming_email, private: true,
+                         source_id: 'private@example.com',
+                         content_attributes: { email: { message_id: 'private@example.com', references: ['private-reference@example.com'] } })
+
+        expect(mail.in_reply_to).to eq('public@example.com')
+        expect(mail.references).to eq(['earlier@example.com', 'public@example.com'])
       end
 
       it 'will not send email if conversation is already viewed by contact' do

@@ -17,16 +17,22 @@ RSpec.describe ReplyMailbox do
     end
 
     context 'with reply uuid present' do
+      let(:contact_email) { 'sony@chatwoot.com' }
+
       before do
         # this UUID is hardcoded in the reply.eml, that's why we are updating this
         conversation.uuid = '6bdc3f4d-0bec-4515-a284-5d916fdde489'
         conversation.save!
+        conversation.contact.update!(email: contact_email)
+        reply_mail.mail.from = 'SONY@CHATWOOT.COM'
 
         described_subject
       end
 
-      it 'add the mail content as new message on the conversation' do
-        expect(conversation.messages.last.content).to eq("Let's talk about these images:")
+      it 'stores a case-insensitive sender match as a public incoming message' do
+        expect(conversation.messages.last).to have_attributes(
+          content: "Let's talk about these images:", message_type: 'incoming', private: false
+        )
       end
 
       it 'add the attachments' do
@@ -39,6 +45,22 @@ RSpec.describe ReplyMailbox do
 
       it 'set proper content_type' do
         expect(conversation.messages.last.content_type).to eq('incoming_email')
+      end
+
+      context 'when the contact email differs from the sender' do
+        let(:contact_email) { 'contact@example.com' }
+
+        it 'stores the reply as a private incoming message' do
+          expect(conversation.messages.incoming.last).to be_private
+        end
+      end
+
+      context 'when the contact has no email' do
+        let(:contact_email) { nil }
+
+        it 'stores the reply as a private incoming message' do
+          expect(conversation.messages.incoming.last).to be_private
+        end
       end
     end
 
@@ -63,7 +85,7 @@ RSpec.describe ReplyMailbox do
 
       it 'find channel with in-reply-to mail' do
         described_subject
-        expect(conversation_1.messages.last.content).to include("Let's talk about these images:")
+        expect(conversation_1.messages.last).to have_attributes(content: include("Let's talk about these images:"), private: false)
       end
     end
 

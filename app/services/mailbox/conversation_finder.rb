@@ -6,17 +6,22 @@ class Mailbox::ConversationFinder
     Mailbox::ConversationFinderStrategies::NewConversationStrategy
   ].freeze
 
+  attr_reader :matched_strategy
+
   def initialize(mail, strategies: DEFAULT_STRATEGIES)
     @mail = mail
     @strategies = strategies
   end
 
   def find
+    @matched_strategy = nil
+
     @strategies.each do |strategy_class|
       conversation = strategy_class.new(@mail).find
 
       next unless conversation
 
+      @matched_strategy = strategy_class
       strategy_name = strategy_class.name.demodulize.underscore
       Rails.logger.info "Conversation found via #{strategy_name} strategy"
       return conversation
